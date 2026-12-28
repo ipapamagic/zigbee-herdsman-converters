@@ -1,6 +1,11 @@
+import {fileURLToPath} from "node:url";
 import {defineConfig} from "vitest/config";
 
 export default defineConfig({
+    resolve: {
+        // The external converters import this package by name, test them with the source instead of `dist`
+        alias: [{find: /^zigbee-herdsman-converters\/(.*)$/, replacement: fileURLToPath(new URL("../src/$1", import.meta.url))}],
+    },
     test: {
         restoreMocks: true,
         env: {
