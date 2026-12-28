@@ -1,9 +1,9 @@
 # ZNDDMK11LM (`lumi.dimmer.rcbac1`): exposes per dimmer mode
 
-| `dimmer_mode` | `l1` | `l2` |
-|---|---|---|
-| `dual_ct` | on/off, brightness, color temperature | on/off, brightness, color temperature |
-| `rgbw`, `rgb` or not known yet | the same, plus `color_xy` | unchanged. Do not control it in `rgbw` mode |
+| `dimmer_mode`                  | `l1`                                  | `l2`                                        |
+| ------------------------------ | ------------------------------------- | ------------------------------------------- |
+| `dual_ct`                      | on/off, brightness, color temperature | on/off, brightness, color temperature       |
+| `rgbw`, `rgb` or not known yet | the same, plus `color_xy`             | unchanged. Do not control it in `rgbw` mode |
 
 The mode is attribute `0x0509` of cluster `0xFCC0`: 1 = `dual_ct`, 2 = `rgb`, 3 = `rgbw`.
 
