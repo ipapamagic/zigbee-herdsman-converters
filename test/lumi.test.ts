@@ -1870,3 +1870,108 @@ describe("TH-S04D (W100) thermostat", () => {
         expect(sent[1][4]).toStrictEqual((sent[0][4] + 1) & 0xff);
     });
 });
+
+describe("ZNLYJ13LM clothes drying rack", () => {
+    it("keeps the cover apart from the light and only moves a single device to a valid position", async () => {
+        const device = mockDevice({modelID: "lumi.airer.acn001", endpoints: [{ID: 1, inputClusterIDs: [0x0006, 0xfcc0]}]});
+        const endpoint = device.endpoints[0];
+        const definition = await findByDevice(device);
+        const meta = {device, endpoint_name: "airer", mapped: definition, message: {}, options: {}, state: {}} as unknown as Tz.Meta;
+
+        const convert = (data: KeyValueAny) =>
+            Object.assign(
+                {},
+                ...definition.fromZigbee
+                    .filter((c) => c.cluster === "manuSpecificLumi")
+                    .map((c) => c.convert(definition, {data, endpoint} as never, vi.fn(), {}, {device} as Fz.Meta)),
+            );
+        // Reports of a real device
+        expect(convert({679: 1})).toStrictEqual({motor_state_airer: "opening"});
+        expect(convert({679: 2})).toStrictEqual({motor_state_airer: "closing"});
+        expect(convert({679: 0, 680: 0, 688: 0, 689: 0, 690: 0})).toStrictEqual({
+            motor_state_airer: "stopped",
+            position_airer: 100,
+            state_airer: "OPEN",
+            air_drying: "OFF",
+            heat_drying: "OFF",
+            disinfection: "OFF",
+        });
+        expect(convert({679: 0, 680: 100})).toStrictEqual({motor_state_airer: "stopped", position_airer: 0, state_airer: "CLOSE"});
+        expect(convert({679: 0, 680: 91})).toStrictEqual({motor_state_airer: "stopped", position_airer: 9, state_airer: "OPEN"});
+        expect(convert({688: 1, 689: 0, 690: 1})).toStrictEqual({air_drying: "ON", heat_drying: "OFF", disinfection: "ON"});
+
+        // Same selection as Zigbee2MQTT
+        const find = (key: string, endpointName?: string) =>
+            definition.toZigbee.find((c) => c.key?.includes(key) && (!c.endpoints || (endpointName && c.endpoints.includes(endpointName))));
+        const write = vi.mocked(endpoint.write);
+        const set = async (key: string, value: unknown) => {
+            write.mockClear();
+            await find(key, "airer").convertSet(endpoint, key, value, meta);
+            return write.mock.calls.map((c) => c[1]);
+        };
+        expect(find("state").key).toContain("brightness");
+        expect(await set("state", "OPEN")).toStrictEqual([{679: {value: 1, type: 0x20}}]);
+        expect(await set("state", "CLOSE")).toStrictEqual([{679: {value: 2, type: 0x20}}]);
+        expect(await set("state", "STOP")).toStrictEqual([{679: {value: 0, type: 0x20}}]);
+        expect(await set("position", 90)).toStrictEqual([{680: {value: 10, type: 0x20}}]);
+        expect(await set("heat_drying", "ON")).toStrictEqual([{689: {value: 1, type: 0x20}}]);
+
+        write.mockClear();
+        for (const value of [null, "", "50", -1, 101, Number.NaN]) {
+            await expect(find("position", "airer").convertSet(endpoint, "position", value, meta)).rejects.toThrow();
+        }
+        expect(write).not.toHaveBeenCalled();
+    });
+
+    it("keeps the generated features, does not present occupancy as presence and reads the state without moving", async () => {
+        const device = mockDevice({modelID: "lumi.airer.acn001", endpoints: [{ID: 1, inputClusterIDs: [0x0003, 0x0006, 0x0406, 0xfcc0]}]});
+        const endpoint = device.endpoints[0];
+        const definition = await findByDevice(device);
+        const exposes = typeof definition.exposes === "function" ? definition.exposes(device, {}) : definition.exposes;
+        const names = exposes.map((e) => e.name ?? `${e.type}${e.endpoint ? `_${e.endpoint}` : ""}`);
+        expect(names).toEqual(expect.arrayContaining(["cover_airer", "light", "effect", "power_on_behavior", "occupancy", "identify"]));
+        expect(definition.ota).toBeTruthy();
+
+        const payload: KeyValueAny = {device_class: "occupancy"};
+        definition.meta.overrideHaDiscoveryPayload(payload);
+        expect(payload).toStrictEqual({});
+
+        const coordinator = mockDevice({modelID: "", endpoints: [{}]}, "Coordinator").endpoints[0];
+        await definition.configure(device, coordinator, definition);
+        const read = vi.mocked(endpoint.read).mock.calls.flatMap((c) => (c[0] === "manuSpecificLumi" ? (c[1] as number[]) : []));
+        expect(read).toStrictEqual([0x02a7, 0x02a8, 0x02b0, 0x02b1, 0x02b2]);
+        expect(endpoint.write).not.toHaveBeenCalled();
+        expect(definition.version).not.toBe("0.0.0");
+    });
+
+    it.each([
+        {path: "<group>/set", endpointName: undefined},
+        {path: "<group>/airer/set", endpointName: "airer"},
+    ])("never writes to a group through $path", async ({endpointName}) => {
+        const device = mockDevice({modelID: "lumi.airer.acn001", endpoints: [{ID: 1, inputClusterIDs: [0x0006, 0xfcc0]}]});
+        const definition = await findByDevice(device);
+        class Group {
+            write = vi.fn();
+        }
+        const group = new Group() as unknown as Zh.Group;
+        const meta = {endpoint_name: endpointName, mapped: [definition], message: {}, options: {}, state: {}} as unknown as Tz.Meta;
+
+        for (const [key, values] of Object.entries({
+            air_drying: ["ON", "OFF"],
+            heat_drying: ["ON", "OFF"],
+            disinfection: ["ON", "OFF"],
+            position: [0, 100],
+        })) {
+            // Zigbee2MQTT ignores `endpoints` for groups
+            const converter = definition.toZigbee.find((c) => c.key?.includes(key));
+            for (const value of values) {
+                await expect(converter.convertSet(group, key, value, meta)).rejects.toThrow("Not an endpoint");
+            }
+        }
+        const cover = definition.toZigbee.find((c) => c.key?.includes("state") && c.endpoints?.includes("airer"));
+        for (const value of ["OPEN", "CLOSE", "STOP"]) {
+            await expect(cover.convertSet(group, "state", value, meta)).rejects.toThrow("Not an endpoint");
+        }
+        expect(group.write).not.toHaveBeenCalled();
+    });
+});

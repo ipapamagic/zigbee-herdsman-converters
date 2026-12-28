@@ -9,7 +9,7 @@ import * as lumi from "../lib/lumi";
 import * as m from "../lib/modernExtend";
 import * as reporting from "../lib/reporting";
 import * as globalStore from "../lib/store";
-import type {DefinitionWithExtend, KeyValueAny, ModernExtend, Tz, Zh} from "../lib/types";
+import type {DefinitionWithExtend, Fz, KeyValueAny, ModernExtend, Tz, Zh} from "../lib/types";
 import * as utils from "../lib/utils";
 import {assertNumber, sleep} from "../lib/utils";
 
@@ -602,6 +602,105 @@ function dskdj11lmCovers(): ModernExtend {
                 for (const ID of [2, 3]) await device.getEndpoint(ID).write("closuresWindowCovering", {windowCoveringMode: 0});
             },
         ],
+    };
+}
+
+function znlyj13lmAirer(): ModernExtend {
+    const motorState = {ID: 0x02a7, type: Zcl.DataType.UINT8};
+    // 0 = top, 100 = bottom, only reported once the motor has stopped
+    const position = {ID: 0x02a8, type: Zcl.DataType.UINT8};
+    const motorStateLookup = {stopped: 0, opening: 1, closing: 2};
+    const commandLookup = {STOP: 0, OPEN: 1, CLOSE: 2};
+    const write = async (entity: Zh.Endpoint | Zh.Group, attribute: typeof position, value: number) => {
+        await entity.write<"manuSpecificLumi", ManuSpecificLumi>(
+            "manuSpecificLumi",
+            {[attribute.ID]: {value, type: attribute.type}},
+            {manufacturerCode},
+        );
+    };
+    // Never move the motor or switch the heater through a group, not even when an endpoint name is given (`<group>/airer/set`).
+    const deviceOnly = (converter: Tz.Converter): Tz.Converter => ({
+        ...converter,
+        convertSet: async (entity, key, value, meta) => {
+            utils.assertEndpoint(entity);
+            return await converter.convertSet(entity, key, value, meta);
+        },
+    });
+    const drying = (name: string, attributeID: number, description: string) =>
+        m.binary<"manuSpecificLumi", ManuSpecificLumi>({
+            name,
+            valueOn: ["ON", 1],
+            valueOff: ["OFF", 0],
+            cluster: "manuSpecificLumi",
+            attribute: {ID: attributeID, type: Zcl.DataType.UINT8},
+            description,
+            zigbeeCommandOptions: {manufacturerCode},
+        });
+    const switches = [
+        drying("air_drying", 0x02b0, "Air drying"),
+        drying("heat_drying", 0x02b1, "Heat drying, the device can keep running for a while after turning it off"),
+        drying("disinfection", 0x02b2, "Disinfection"),
+    ];
+    const airerToZigbee: Tz.Converter[] = [
+        {
+            key: ["state"],
+            endpoints: ["airer"],
+            convertSet: async (entity, key, value, meta) => {
+                await write(entity, motorState, utils.getFromLookup(value, commandLookup));
+            },
+        },
+        {
+            key: ["position"],
+            endpoints: ["airer"],
+            convertSet: async (entity, key, value, meta) => {
+                assertNumber(value, key);
+                if (value < 0 || value > 100) throw new Error(`'${key}' must be between 0 and 100, got ${value}`);
+                await write(entity, position, 100 - Math.round(value));
+            },
+            convertGet: async (entity, key, meta) => {
+                await entity.read<"manuSpecificLumi", ManuSpecificLumi>("manuSpecificLumi", [motorState.ID, position.ID], {manufacturerCode});
+            },
+        },
+        ...switches.flatMap((s) => s.toZigbee),
+    ];
+
+    return {
+        // The light and the cover share endpoint 1, `airer` keeps their `state` apart.
+        endpoint: () => ({default: 1, airer: 1}),
+        exposes: [
+            e.cover_position().withEndpoint("airer"),
+            e.enum("motor_state", ea.STATE, Object.keys(motorStateLookup)).withDescription("Motor state").withEndpoint("airer"),
+            ...switches.flatMap((s) => s.exposes),
+        ],
+        fromZigbee: [
+            {
+                cluster: "manuSpecificLumi",
+                type: ["attributeReport", "readResponse"],
+                convert: (model, msg, publish, options, meta) => {
+                    const payload: KeyValueAny = {};
+                    if (msg.data[motorState.ID] !== undefined) {
+                        payload.motor_state_airer = utils.getFromLookupByValue(msg.data[motorState.ID], motorStateLookup);
+                    }
+                    if (msg.data[position.ID] !== undefined) {
+                        payload.position_airer = 100 - (msg.data[position.ID] as number);
+                        payload.state_airer = payload.position_airer === 0 ? "CLOSE" : "OPEN";
+                    }
+                    return payload;
+                },
+            } satisfies Fz.Converter<"manuSpecificLumi", ManuSpecificLumi, ["attributeReport", "readResponse"]>,
+            ...switches.flatMap((s) => s.fromZigbee),
+        ],
+        toZigbee: [
+            // `endpoints` is ignored for groups, where the first match is used: this keeps the `state` of a group for the light.
+            {...tz.light_onoff_brightness, endpoints: []},
+            ...airerToZigbee.map(deviceOnly),
+        ],
+        configure: [
+            m.setupConfigureForReporting<"manuSpecificLumi", ManuSpecificLumi>("manuSpecificLumi", motorState, {access: ea.STATE_GET}),
+            m.setupConfigureForReporting<"manuSpecificLumi", ManuSpecificLumi>("manuSpecificLumi", position, {access: ea.STATE_GET}),
+            ...switches.flatMap((s) => s.configure),
+        ],
+        isModernExtend: true,
     };
 }
 
@@ -7397,5 +7496,28 @@ export const definitions: DefinitionWithExtend[] = [
             m.identify(),
             lumi.lumiModernExtend.lumiZigbeeOTA(),
         ],
+    },
+    {
+        zigbeeModel: ["lumi.airer.acn001"],
+        model: "ZNLYJ13LM",
+        // Bumped so that devices which used the generated definition are configured again and the motor and drying states are read
+        version: "0.0.1",
+        vendor: "Aqara",
+        description: "Smart clothes drying rack H1",
+        extend: [
+            lumi.modernExtend.addManuSpecificLumiCluster(),
+            znlyj13lmAirer(),
+            // Same as the generated definition
+            m.light({colorTemp: {range: [153, 370]}}),
+            m.occupancy({description: "Value of the occupancy cluster, it is not verified what triggers it"}),
+            m.identify(),
+            lumiZigbeeOTA(),
+        ],
+        meta: {
+            // Not verified to be presence, so do not let Home Assistant present it as such
+            overrideHaDiscoveryPayload: (payload) => {
+                if (payload.device_class === "occupancy") delete payload.device_class;
+            },
+        },
     },
 ];
