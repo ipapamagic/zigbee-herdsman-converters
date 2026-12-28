@@ -47,14 +47,15 @@ Stop written from Zigbee2MQTT while the rack was moving:
 - Up and down keep moving until the limit or until a stop.
 - The position is reported when the rack stops, not while it moves. If that report is lost, read it again by publishing `{"position_airer": ""}` to `zigbee2mqtt/FRIENDLY_NAME/get`.
 - After heat drying is turned off, 689 is 0 at once, but the indicator flashes for a while before the rack stops. A second off during that time stops it at once.
+- An unknown motor value is ignored with a warning in the log. A position in the same report is still used.
 - Motor, position, drying and disinfection commands are refused for groups.
-- The definition version is `0.0.1`, so a rack that is already paired is configured again after the update. This only reads the five attributes.
+- The definition version is `0.0.1`, so a rack that is already paired is configured again after the update. From cluster `0xFCC0` this reads the five attributes above and writes nothing. The light and occupancy features run their usual setup, such as binding and reporting for occupancy.
 
 ## Differences from the external converter
 
 An installed [external converter](https://github.com/ipapamagic/Zigbee2mqtt-external-converter) takes precedence over this definition. After removing it:
 
-Sending `true` turns a function **off** in this library, so change automations that send `true` first.
+This library only accepts `ON` and `OFF` for the drying and disinfection functions. Everything else, including `true` and `false`, is refused with an error and nothing is sent, so change automations that send `true` or `false` first.
 
 | Property                                                     | External converter                 | This library                    |
 | ------------------------------------------------------------ | ---------------------------------- | ------------------------------- |

@@ -626,6 +626,14 @@ function znlyj13lmAirer(): ModernExtend {
             return await converter.convertSet(entity, key, value, meta);
         },
     });
+    // `m.binary` handles everything except `ON` as `OFF`, for heat drying a repeated `OFF` skips the cool-down.
+    const onOffOnly = (converter: Tz.Converter): Tz.Converter => ({
+        ...converter,
+        convertSet: async (entity, key, value, meta) => {
+            utils.validateValue(value, ["ON", "OFF"]);
+            return await converter.convertSet(entity, key, value, meta);
+        },
+    });
     const drying = (name: string, attributeID: number, description: string) =>
         m.binary<"manuSpecificLumi", ManuSpecificLumi>({
             name,
@@ -661,7 +669,7 @@ function znlyj13lmAirer(): ModernExtend {
                 await entity.read<"manuSpecificLumi", ManuSpecificLumi>("manuSpecificLumi", [motorState.ID, position.ID], {manufacturerCode});
             },
         },
-        ...switches.flatMap((s) => s.toZigbee),
+        ...switches.flatMap((s) => s.toZigbee).map(onOffOnly),
     ];
 
     return {
@@ -678,8 +686,14 @@ function znlyj13lmAirer(): ModernExtend {
                 type: ["attributeReport", "readResponse"],
                 convert: (model, msg, publish, options, meta) => {
                     const payload: KeyValueAny = {};
-                    if (msg.data[motorState.ID] !== undefined) {
-                        payload.motor_state_airer = utils.getFromLookupByValue(msg.data[motorState.ID], motorStateLookup);
+                    const motor = msg.data[motorState.ID];
+                    if (motor !== undefined) {
+                        if (Object.values<unknown>(motorStateLookup).includes(motor)) {
+                            payload.motor_state_airer = utils.getFromLookupByValue(motor, motorStateLookup);
+                        } else {
+                            // Skip only this value, the position in the same message is still valid
+                            logger.warning(`ZNLYJ13LM: ignoring unknown motor state '${motor}'`, NS);
+                        }
                     }
                     if (msg.data[position.ID] !== undefined) {
                         payload.position_airer = 100 - (msg.data[position.ID] as number);

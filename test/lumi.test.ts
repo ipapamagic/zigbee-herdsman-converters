@@ -1,6 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {Zcl} from "zigbee-herdsman";
 import {findByDevice} from "../src/index";
+import {logger} from "../src/lib/logger";
 import {fromZigbee, lumiModernExtend, numericAttributes2Payload, type TrvScheduleConfig, toZigbee, trv, w500Ntc} from "../src/lib/lumi";
 import * as globalStore from "../src/lib/store";
 import type {Definition, DefinitionExposesFunction, Expose, Fz, KeyValueAny, Tz, Zh} from "../src/lib/types";
@@ -1900,6 +1901,14 @@ describe("ZNLYJ13LM clothes drying rack", () => {
         expect(convert({679: 0, 680: 91})).toStrictEqual({motor_state_airer: "stopped", position_airer: 9, state_airer: "OPEN"});
         expect(convert({688: 1, 689: 0, 690: 1})).toStrictEqual({air_drying: "ON", heat_drying: "OFF", disinfection: "ON"});
 
+        // An unknown motor state must not discard the position
+        const warning = vi.spyOn(logger, "warning").mockImplementation(() => {});
+        expect(convert({679: 3, 680: 40})).toStrictEqual({position_airer: 60, state_airer: "OPEN"});
+        expect(convert({679: 3})).toStrictEqual({});
+        expect(warning).toHaveBeenCalledTimes(2);
+        expect(warning).toHaveBeenCalledWith("ZNLYJ13LM: ignoring unknown motor state '3'", "zhc:lumi");
+        warning.mockRestore();
+
         // Same selection as Zigbee2MQTT
         const find = (key: string, endpointName?: string) =>
             definition.toZigbee.find((c) => c.key?.includes(key) && (!c.endpoints || (endpointName && c.endpoints.includes(endpointName))));
@@ -1914,9 +1923,24 @@ describe("ZNLYJ13LM clothes drying rack", () => {
         expect(await set("state", "CLOSE")).toStrictEqual([{679: {value: 2, type: 0x20}}]);
         expect(await set("state", "STOP")).toStrictEqual([{679: {value: 0, type: 0x20}}]);
         expect(await set("position", 90)).toStrictEqual([{680: {value: 10, type: 0x20}}]);
-        expect(await set("heat_drying", "ON")).toStrictEqual([{689: {value: 1, type: 0x20}}]);
+        for (const [key, attribute] of [
+            ["air_drying", 688],
+            ["heat_drying", 689],
+            ["disinfection", 690],
+        ] as const) {
+            expect(await set(key, "ON")).toStrictEqual([{[attribute]: {value: 1, type: 0x20}}]);
+            expect(await set(key, "OFF")).toStrictEqual([{[attribute]: {value: 0, type: 0x20}}]);
+        }
 
         write.mockClear();
+        for (const key of ["air_drying", "heat_drying", "disinfection"]) {
+            for (const value of [true, false, "on", "off", "TOGGLE", "", 0, 1, null, undefined, {}]) {
+                await expect(find(key).convertSet(endpoint, key, value, meta)).rejects.toThrow("not allowed, choose between: ON,OFF");
+            }
+        }
+        for (const value of ["ON", "OFF", "UP", "", true, 0, 1, null]) {
+            await expect(find("state", "airer").convertSet(endpoint, "state", value, meta)).rejects.toThrow();
+        }
         for (const value of [null, "", "50", -1, 101, Number.NaN]) {
             await expect(find("position", "airer").convertSet(endpoint, "position", value, meta)).rejects.toThrow();
         }
