@@ -263,6 +263,93 @@ describe("lib/lumi", () => {
         });
     });
 
+    describe("ZNDDMK11LM mode dependent exposes", () => {
+        const create = async () => {
+            const device = mockDevice({modelID: "lumi.dimmer.rcbac1", endpoints: [{ID: 1}, {ID: 2}]});
+            vi.spyOn(device, "save").mockImplementation(() => {});
+            const definition = await findByDevice(device);
+            const deviceExposesChanged = vi.fn();
+            const meta = {device, state: {}, deviceExposesChanged} as unknown as Fz.Meta & Tz.Meta;
+            const lightFeatures = () =>
+                Object.fromEntries(
+                    (definition.exposes as DefinitionExposesFunction)(device, {})
+                        .filter((e) => e.type === "light")
+                        .map((e) => [e.endpoint, e.features.map((f) => f.name)]),
+                );
+            const receive = async (value: number) => {
+                const converter = definition.fromZigbee.find((c) => c.cluster === "manuSpecificLumi");
+                // @ts-expect-error mock message
+                return await converter.convert(
+                    definition,
+                    {type: "readResponse", endpoint: device.getEndpoint(1), data: {1289: value}},
+                    vi.fn(),
+                    {},
+                    meta,
+                );
+            };
+            const set = async (value: string) => {
+                const converter = definition.toZigbee.find((c) => c.key?.includes("dimmer_mode"));
+                return await converter.convertSet(device.getEndpoint(1), "dimmer_mode", value, meta);
+            };
+            return {device, definition, deviceExposesChanged, lightFeatures, receive, set};
+        };
+        const colorTemp = ["state", "brightness", "color_temp"];
+        const color = [...colorTemp, "color_xy"];
+
+        it("exposes color when the mode is unknown", async () => {
+            const {definition, lightFeatures} = await create();
+            expect(lightFeatures()).toStrictEqual({l1: color, l2: colorTemp});
+            const dummy = (definition.exposes as DefinitionExposesFunction)({isDummyDevice: true}, {});
+            expect(dummy.find((e) => e.type === "light" && e.endpoint === "l1").features.map((f) => f.name)).toStrictEqual(color);
+        });
+
+        it.each([
+            {value: 1, mode: "dual_ct", l1: colorTemp},
+            {value: 2, mode: "rgb", l1: color},
+            {value: 3, mode: "rgbw", l1: color},
+        ])("follows reported mode $mode", async ({value, mode, l1}) => {
+            const {device, deviceExposesChanged, lightFeatures, receive} = await create();
+            expect(await receive(value)).toStrictEqual({dimmer_mode: mode});
+            expect(lightFeatures()).toStrictEqual({l1, l2: colorTemp});
+            await receive(value);
+            expect(deviceExposesChanged).toHaveBeenCalledTimes(1);
+            expect(device.save).toHaveBeenCalledTimes(1);
+        });
+
+        it("follows the mode when it is set, in both directions", async () => {
+            const {deviceExposesChanged, lightFeatures, set} = await create();
+            expect(await set("dual_ct")).toStrictEqual({state: {dimmer_mode: "dual_ct"}});
+            expect(lightFeatures().l1).toStrictEqual(colorTemp);
+            await set("rgbw");
+            expect(lightFeatures().l1).toStrictEqual(color);
+            expect(deviceExposesChanged).toHaveBeenCalledTimes(2);
+        });
+
+        it("keeps the exposes when setting the mode fails", async () => {
+            const {device, deviceExposesChanged, lightFeatures, set} = await create();
+            vi.spyOn(device.getEndpoint(1), "write").mockRejectedValue(new Error("timeout"));
+            await expect(set("dual_ct")).rejects.toThrow("timeout");
+            expect(lightFeatures().l1).toStrictEqual(color);
+            expect(deviceExposesChanged).not.toHaveBeenCalled();
+        });
+
+        it("follows the mode when only enabling the channels fails", async () => {
+            const {device, lightFeatures, receive, set} = await create();
+            await receive(1);
+            vi.spyOn(device.getEndpoint(1), "write").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("timeout"));
+            await expect(set("rgbw")).rejects.toThrow("timeout");
+            expect(lightFeatures().l1).toStrictEqual(color);
+        });
+
+        it("reads the mode on configure", async () => {
+            const {device, definition} = await create();
+            // Not the default, otherwise Zigbee2MQTT does not configure existing devices again
+            expect(definition.version).not.toBe("0.0.0");
+            await definition.configure(device, mockDevice({modelID: "", endpoints: [{}]}, "Coordinator").endpoints[0], definition);
+            expect(device.getEndpoint(1).read).toHaveBeenCalledWith("manuSpecificLumi", [0x0509], {manufacturerCode: 0x115f});
+        });
+    });
+
     describe("WP-P09D optional exposes", () => {
         const properties = (extend: {exposes: unknown[]}) => (extend.exposes as {property: string}[]).map((e) => e.property);
 

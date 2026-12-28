@@ -235,6 +235,15 @@ export const buffer2DataObject = (model: Definition, buffer: Buffer) => {
     return dataObject;
 };
 
+// The exposes of ZNDDMK11LM depend on the dimmer mode, so remember it on the device.
+const updateDimmerMode = (mode: unknown, meta: Fz.Meta | Tz.Meta) => {
+    if (meta.device && meta.device.meta.dimmerMode !== mode) {
+        meta.device.meta.dimmerMode = mode;
+        meta.device.save();
+        meta.deviceExposesChanged();
+    }
+};
+
 export const numericAttributes2Payload = async (
     // biome-ignore lint/suspicious/noExplicitAny: too generic to properly type
     msg: Fz.Message<any, undefined, any>,
@@ -983,6 +992,9 @@ export const numericAttributes2Payload = async (
                 break;
             case "1289":
                 payload.dimmer_mode = getFromLookup(value, {1: "dual_ct", 2: "rgb", 3: "rgbw"});
+                if (["ZNDDMK11LM"].includes(model.model)) {
+                    updateDimmerMode(payload.dimmer_mode, meta);
+                }
                 break;
             case "1299":
                 if (["ZNXDD01LM"].includes(model.model)) {
@@ -10931,6 +10943,7 @@ export const toZigbee = {
                     {1289: {value: getFromLookup(value, lookup), type: 0x23}},
                     manufacturerOptions.lumi,
                 );
+                updateDimmerMode(value, meta);
                 await entity.write<"manuSpecificLumi", ManuSpecificLumi>(
                     "manuSpecificLumi",
                     {1295: {value: 1, type: 0x23}},
@@ -10942,6 +10955,7 @@ export const toZigbee = {
                     {1289: {value: getFromLookup(value, lookup), type: 0x23}},
                     manufacturerOptions.lumi,
                 );
+                updateDimmerMode(value, meta);
                 // Turn on dimming channel 1 and channel 2
                 await entity.write<"manuSpecificLumi", ManuSpecificLumi>(
                     "manuSpecificLumi",

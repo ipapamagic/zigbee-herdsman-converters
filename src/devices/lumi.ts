@@ -702,6 +702,8 @@ export const definitions: DefinitionWithExtend[] = [
     {
         zigbeeModel: ["lumi.dimmer.rcbac1"],
         model: "ZNDDMK11LM",
+        // Bumped so that existing devices are configured again and the dimmer mode is read
+        version: "0.0.1",
         vendor: "Aqara",
         description: "Smart lightstrip driver",
         fromZigbee: [lumi.fromZigbee.lumi_power, lumi.fromZigbee.lumi_specific, ...m.light({colorTemp: {range: undefined}, color: true}).fromZigbee],
@@ -710,18 +712,28 @@ export const definitions: DefinitionWithExtend[] = [
             lumi.toZigbee.lumi_switch_power_outage_memory,
             ...m.light({colorTemp: {range: undefined}, color: true}).toZigbee,
         ],
-        exposes: [
-            e.power(),
-            e.energy(),
-            e.voltage(),
-            e.device_temperature(),
-            e.power_outage_memory(),
-            // When in rgbw mode, only one of color and colortemp will be valid, and l2 will be invalid
-            // Do not control l2 in rgbw mode
-            e.light_brightness_colortemp_colorxy([153, 370]).removeFeature("color_temp_startup").withEndpoint("l1"),
-            e.light_brightness_colortemp([153, 370]).removeFeature("color_temp_startup").withEndpoint("l2"),
-            e.enum("dimmer_mode", ea.ALL, ["rgbw", "dual_ct"]).withDescription("Switch between rgbw mode or dual color temperature mode"),
-        ],
+        exposes: (device) => {
+            // Color is only available in the rgb(w) modes, keep it when the mode is not known (yet)
+            const isDualCt = !utils.isDummyDevice(device) && device.meta.dimmerMode === "dual_ct";
+            const l1 = isDualCt ? e.light_brightness_colortemp([153, 370]) : e.light_brightness_colortemp_colorxy([153, 370]);
+            return [
+                e.power(),
+                e.energy(),
+                e.voltage(),
+                e.device_temperature(),
+                e.power_outage_memory(),
+                // When in rgbw mode, only one of color and colortemp will be valid, and l2 will be invalid
+                // Do not control l2 in rgbw mode
+                l1.removeFeature("color_temp_startup").withEndpoint("l1"),
+                e.light_brightness_colortemp([153, 370]).removeFeature("color_temp_startup").withEndpoint("l2"),
+                e.enum("dimmer_mode", ea.ALL, ["rgbw", "dual_ct"]).withDescription("Switch between rgbw mode or dual color temperature mode"),
+            ];
+        },
+        configure: async (device, coordinatorEndpoint) => {
+            // Read the dimmer mode, the exposes depend on it
+            const endpoint = device.getEndpoint(1);
+            await endpoint.read<"manuSpecificLumi", ManuSpecificLumi>("manuSpecificLumi", [0x0509], {manufacturerCode});
+        },
         extend: [lumi.modernExtend.addManuSpecificLumiCluster(), m.deviceEndpoints({endpoints: {l1: 1, l2: 2}}), lumiZigbeeOTA()],
     },
     {
